@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+
+fail() {
+    jq -nc --arg error "$1" '{error: $error}'
+    exit 1
+}
+
+download() {
+    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 240 --retry 1 "$@"
+}
+
+[ "$(cat /tmp/sysinfo/board_name)" = 'ariaboard,photonicat' ] || fail '不支持此设备。'
+repo=$(cat /etc/nexcat-repository)
+current=$(cat /etc/nexcat-build)
+case "$(findmnt -n -o FSTYPE /)" in
+    ext4) filesystem=ext4 ;;
+    overlay) [ "$(findmnt -n -o FSTYPE /rom)" = squashfs ] || fail '无法识别系统分区。'; filesystem=squashfs ;;
+    *) fail '无法识别系统分区。' ;;
+esac
+
+exec 9>/var/lock/nexcat-update.lock
+flock -n 9 || fail '已有下载任务。'
+temp=$(mktemp -d /tmp/nexcat-update.XXXXXX)
+trap 'rm -rf "$temp"' EXIT
+download "https://api.github.com/repos/$repo/releases/latest" -o "$temp/release" || fail '获取 Release 失败，请检查网络和仓库。'
+release=$(jq -er '.tag_name | select(test("^photonicat-v[0-9]+\\.[0-9]+\\.[0-9]+-r[0-9]+$"))' "$temp/release") || fail '没有匹配的 NexCPE 版本。'
+[ "${release##*-r}" -gt "$current" ] || fail '已是最新版本。'
+version=${release#photonicat-v}
+image="immortalwrt-${version%-r*}-rockchip-armv8-ariaboard_photonicat-$filesystem-sysupgrade.img.gz"
+asset=$(jq -ec --arg image "$image" '.assets[] | select(.name == $image)' "$temp/release") || fail '缺少匹配的固件。'
+checksum=$(echo "$asset" | jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$")) | .[7:]') || fail '缺少 SHA256 校验值。'
+size=$(echo "$asset" | jq -er '.size | select(. > 0)') || fail '固件大小无效。'
+available=$(df -Pk /tmp | awk 'END {print $4}')
+[ "$((available * 1024))" -gt "$((size + 67108864))" ] || fail '临时空间不足。'
+download --max-filesize "$size" "https://github.com/$repo/releases/download/$release/$image" -o "$temp/image" || fail '下载固件失败。'
+[ "$(sha256sum "$temp/image" | cut -d' ' -f1)" = "$checksum" ] || fail '固件 SHA256 不匹配。'
+mv -f "$temp/image" /tmp/firmware.bin
+jq -nc --arg release "$release" --arg filesystem "$filesystem" --arg sha256sum "$checksum" --argjson size "$size" \
+    '{release: $release, filesystem: $filesystem, sha256sum: $sha256sum, size: $size}'

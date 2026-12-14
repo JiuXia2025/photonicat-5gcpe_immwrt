@@ -10,11 +10,10 @@
 # See /LICENSE for more information.
 #
 
-# Modify default IP
-#sed -i 's/192.168.1.1/192.168.50.5/g' package/base-files/files/bin/config_generate
+set -euo pipefail
+project=$(cd "$(dirname "$0")" && pwd)
 
-# Modify default theme
-#sed -i 's/luci-theme-bootstrap/luci-theme-argon/g' feeds/luci/collections/luci/Makefile
-
-# Modify hostname
-#sed -i 's/OpenWrt/P3TERX-Router/g' package/base-files/files/bin/config_generate
+python3 "$project/prepare.py"
+chmod 755 files/usr/sbin/nexcat-update
+printf '%s\n' "${GITHUB_REPOSITORY:-JiuXia2025/photonicat-5gcpe_immwrt}" > files/etc/nexcat-repository
+printf '%s\n' "${GITHUB_RUN_NUMBER:-0}" > files/etc/nexcat-build

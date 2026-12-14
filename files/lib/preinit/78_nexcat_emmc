@@ -1,0 +1,38 @@
+#!/bin/sh
+
+nexcat_expand_emmc() {
+    local rootdev disk sys sectors size layout
+    [ "$(board_name)" = 'ariaboard,photonicat' ] || return 0
+    rootdev=$(findmnt -nr -o MAJ:MIN /) || return 0
+    rootdev=$(readlink -f "/sys/dev/block/$rootdev") || return 0
+    rootdev=${rootdev##*/}
+    case "$rootdev" in mmcblk[0-9]p2) ;; *) return 0 ;; esac
+    disk=${rootdev%p2}
+    sys=/sys/class/block/$disk
+    [ "$(cat "$sys/device/type")" = MMC ] || return 0
+    [ "$(cat "$sys/removable")" = 0 ] || return 0
+    [ "$(cat "$sys/queue/logical_block_size")" = 512 ] || return 0
+    sectors=$(cat "$sys/size") || return 0
+    size=$(cat "$sys/$rootdev/size") || return 0
+    [ "$sectors" -le 4294967295 ] && [ "$sectors" -gt 2359296 ] || return 0
+    layout=$(sfdisk --json "/dev/$disk") || return 0
+    printf '%s\n' "$layout" | jq -e --argjson size "$size" '
+        .partitiontable | .label == "dos" and .unit == "sectors" and
+        (.partitions | length == 2 and
+            .[0].type == "83" and .[0].start == 65536 and .[0].size == 131072 and
+            .[1].type == "83" and .[1].start == 262144 and .[1].size == $size)
+    ' >/dev/null || return 0
+    if [ "$size" -eq 2097152 ]; then
+        echo 'NexCPE: expanding eMMC root partition'
+        echo ',+' | sfdisk --no-reread --no-tell-kernel --wipe never --wipe-partitions never -N 2 "/dev/$disk" || return 1
+        partx -u -n 2 "/dev/$disk" || echo 'NexCPE: reboot required to refresh eMMC geometry'
+    fi
+    size=$(cat "$sys/$rootdev/size") || return 0
+    [ "$size" -gt 2097152 ] && [ "$((size + 262144))" -le "$sectors" ] || return 0
+    [ "$((sectors - size - 262144))" -lt 2048 ] || return 0
+    if [ "$(findmnt -n -o FSTYPE /)" = ext4 ]; then
+        resize2fs "/dev/$rootdev"
+    fi
+}
+
+boot_hook_add preinit_main nexcat_expand_emmc

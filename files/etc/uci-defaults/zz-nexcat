@@ -1,0 +1,9 @@
+#!/bin/sh
+
+[ "$(board_name)" = 'ariaboard,photonicat' ] || exit 0
+uci -q set quickstart.main.device_inventory_v2='1'
+uci -q set quickstart.main.disable_update_check='1'
+if [ "$(uci -q get dockerd.globals.data_root)" = '/opt/docker/' ] && mountpoint -q /overlay; then
+    uci set dockerd.globals.data_root='/overlay/docker'
+fi
+exit 0
